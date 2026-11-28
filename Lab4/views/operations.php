@@ -58,14 +58,14 @@ function sort_arrow(string $column, string $currentSort, string $currentDir): st
     <?php include 'menu.php'; ?>
 
     <?php if (!empty($error)): ?>
-        <div style="background: #ffe6e6; color: #cc0000; padding: 10px; margin-bottom: 15px; border-radius: 4px;">
+        <div class="alert-error">
             <?= htmlspecialchars($error) ?>
         </div>
     <?php endif; ?>
 
-    <h2><?= $edit_data ? 'Редагувати операцію #' . (int)$edit_data['op_id'] : 'Додати нову операцію' ?></h2>
+    <h2><?= $edit_data ? 'Редагувати операцію' : 'Додати нову операцію' ?></h2>
 
-    <form method="post" action="/operations/save">
+    <form method="post" action="/operations/save" id="operationForm">
         <?php if ($edit_data): ?>
             <input type="hidden" name="op_id" value="<?= (int)$edit_data['op_id'] ?>">
         <?php endif; ?>
@@ -106,7 +106,7 @@ function sort_arrow(string $column, string $currentSort, string $currentDir): st
 
             <div class="form-group type-field field-plowing field-sowing field-harvesting">
                 <label>Поле:</label>
-                <select name="field_id">
+                <select name="field_id" data-req="1">
                     <option value="">-- Оберіть поле --</option>
                     <?php foreach ($fields as $f): ?>
                         <option value="<?= (int)$f['field_id'] ?>" <?= (int)($edit_data['field_id'] ?? 0) === (int)$f['field_id'] ? 'selected' : '' ?>>
@@ -118,7 +118,7 @@ function sort_arrow(string $column, string $currentSort, string $currentDir): st
 
             <div class="form-group type-field field-sowing field-transfer field-sales">
                 <label>Культура:</label>
-                <select name="crop_id">
+                <select name="crop_id" data-req="1">
                     <option value="">-- Оберіть культуру --</option>
                     <?php foreach ($crops as $c): ?>
                         <option value="<?= (int)$c['crop_id'] ?>" <?= (int)($edit_data['crop_id'] ?? 0) === (int)$c['crop_id'] ? 'selected' : '' ?>>
@@ -132,7 +132,7 @@ function sort_arrow(string $column, string $currentSort, string $currentDir): st
         <div class="form-grid">
             <div class="form-group type-field field-transfer">
                 <label>Склад призначення:</label>
-                <select name="warehouse_id">
+                <select name="warehouse_id" data-req="1">
                     <option value="">-- Оберіть склад --</option>
                     <?php foreach ($warehouses as $w): ?>
                         <option value="<?= (int)$w['warehouse_id'] ?>" <?= (int)($edit_data['warehouse_id'] ?? 0) === (int)$w['warehouse_id'] ? 'selected' : '' ?>>
@@ -144,22 +144,22 @@ function sort_arrow(string $column, string $currentSort, string $currentDir): st
 
             <div class="form-group type-field field-harvesting">
                 <label>Зібрано (тонн):</label>
-                <input min="0" max="9999.99" type="number" step="0.01" name="harvested_tons" value="<?= htmlspecialchars((string)($edit_data['harvested_tons'] ?? '')) ?>" placeholder="0.00">
+                <input min="0.01" max="9999.99" type="number" step="0.01" name="harvested_tons" data-req="1" value="<?= htmlspecialchars((string)($edit_data['harvested_tons'] ?? '')) ?>" placeholder="0.00">
             </div>
 
             <div class="form-group type-field field-transfer">
                 <label>Переміщено (тонн):</label>
-                <input min="0" max="9999.99" type="number" step="0.01" name="transferred_tons" value="<?= htmlspecialchars((string)($edit_data['transferred_tons'] ?? '')) ?>" placeholder="0.00">
+                <input min="0.01" max="9999.99" type="number" step="0.01" name="transferred_tons" data-req="1" value="<?= htmlspecialchars((string)($edit_data['transferred_tons'] ?? '')) ?>" placeholder="0.00">
             </div>
 
             <div class="form-group type-field field-sales">
                 <label>Продано (тонн):</label>
-                <input min="0" max="9999.99" type="number" step="0.01" name="sold_tons" value="<?= htmlspecialchars((string)($edit_data['sold_tons'] ?? '')) ?>" placeholder="0.00">
+                <input min="0.01" max="9999.99" type="number" step="0.01" name="sold_tons" data-req="1" value="<?= htmlspecialchars((string)($edit_data['sold_tons'] ?? '')) ?>" placeholder="0.00">
             </div>
 
             <div class="form-group type-field field-sales">
                 <label>Покупець:</label>
-                <select name="buyer_id">
+                <select name="buyer_id" data-req="1">
                     <option value="">-- Оберіть покупця --</option>
                     <?php foreach ($buyers as $b): ?>
                         <option value="<?= (int)$b['buyer_id'] ?>" <?= (int)($edit_data['buyer_id'] ?? 0) === (int)$b['buyer_id'] ? 'selected' : '' ?>>
@@ -171,7 +171,7 @@ function sort_arrow(string $column, string $currentSort, string $currentDir): st
 
             <div class="form-group type-field field-sales">
                 <label>Ціна за тонну (грн):</label>
-                <input min="0" max="9999.99" type="number" step="0.01" name="price_per_ton" value="<?= htmlspecialchars((string)($edit_data['price_per_ton'] ?? '')) ?>" placeholder="0.00">
+                <input min="0.01" max="999999.99" type="number" step="0.01" name="price_per_ton" data-req="1" value="<?= htmlspecialchars((string)($edit_data['price_per_ton'] ?? '')) ?>" placeholder="0.00">
             </div>
         </div>
 
@@ -195,7 +195,7 @@ function sort_arrow(string $column, string $currentSort, string $currentDir): st
 
     <h2>Журнал операцій (знайдено: <?= count($items) ?>)</h2>
 
-    <form method="get" action="/operations" class="filter-bar">
+    <form method="get" action="/operations" class="filter-bar" id="opFilterForm">
         <div class="filter-grid">
             <div class="form-group">
                 <label>Тип операції:</label>
@@ -246,7 +246,7 @@ function sort_arrow(string $column, string $currentSort, string $currentDir): st
             <div class="form-group">
                 <label>Сортувати за:</label>
                 <select name="sort">
-                    <option value="op_id" <?= $currentSort === 'op_id' ? 'selected' : '' ?>>ID операції</option>
+                    <option value="op_id" <?= $currentSort === 'op_id' ? 'selected' : '' ?>>Порядок додавання</option>
                     <option value="op_date" <?= $currentSort === 'op_date' ? 'selected' : '' ?>>Дата</option>
                     <option value="op_type" <?= $currentSort === 'op_type' ? 'selected' : '' ?>>Тип операції</option>
                     <option value="planned_hours" <?= $currentSort === 'planned_hours' ? 'selected' : '' ?>>Планові години</option>
@@ -281,9 +281,12 @@ function sort_arrow(string $column, string $currentSort, string $currentDir): st
         </thead>
         <tbody>
             <?php if (empty($items)): ?>
-                <tr><td colspan="7" style="text-align: center;">Записів за обраними фільтрами не знайдено.</td></tr>
+                <tr><td colspan="6" style="text-align: center;">Записів за обраними фільтрами не знайдено.</td></tr>
             <?php else: ?>
                 <?php foreach ($items as $row): ?>
+                <?php
+                    $opTitle = (OP_TYPES[$row['op_type']] ?? $row['op_type']) . ' від ' . $row['op_date'];
+                ?>
                 <tr>
                     <td><?= htmlspecialchars(OP_TYPES[$row['op_type']] ?? $row['op_type']) ?></td>
                     <td><?= htmlspecialchars($row['op_date']) ?></td>
@@ -314,7 +317,8 @@ function sort_arrow(string $column, string $currentSort, string $currentDir): st
                     </td>
                     <td>
                         <a href="/operations?edit=<?= (int)$row['op_id'] ?>">Редагувати</a> |
-                        <form method="post" action="/operations/delete" class="inline-form" onsubmit="return confirm('Видалити операцію #<?= (int)$row['op_id'] ?>?')">
+                        <form method="post" action="/operations/delete" class="inline-form"
+                              onsubmit='return confirm(<?= json_encode("Ви дійсно бажаєте видалити операцію «{$opTitle}»?", JSON_UNESCAPED_UNICODE) ?>)'>
                             <input type="hidden" name="id" value="<?= (int)$row['op_id'] ?>">
                             <button type="submit" class="btn-delete">Видалити</button>
                         </form>
@@ -333,16 +337,44 @@ function sort_arrow(string $column, string $currentSort, string $currentDir): st
 
         document.querySelectorAll('.type-field').forEach(el => {
             el.style.display = 'none';
+            el.querySelectorAll('input, select').forEach(ctrl => {
+                ctrl.required = false;
+            });
         });
 
         if (!selectedType) return;
 
         document.querySelectorAll(`.field-${selectedType}`).forEach(el => {
             el.style.display = 'flex';
+            el.querySelectorAll('[data-req="1"]').forEach(ctrl => {
+                ctrl.required = true;
+            });
         });
     }
 
-    document.addEventListener('DOMContentLoaded', toggleFormFields);
+    document.addEventListener('DOMContentLoaded', () => {
+        toggleFormFields();
+
+        const filterForm = document.getElementById('opFilterForm');
+        if (filterForm) {
+            filterForm.addEventListener('submit', (e) => {
+                const fType   = filterForm.querySelector('[name="filter_type"]').value.trim();
+                const fStatus = filterForm.querySelector('[name="filter_status"]').value.trim();
+                const fWorker = filterForm.querySelector('[name="filter_worker"]').value.trim();
+                const dFrom   = filterForm.querySelector('[name="date_from"]').value.trim();
+                const dTo     = filterForm.querySelector('[name="date_to"]').value.trim();
+                const sort    = filterForm.querySelector('[name="sort"]').value;
+                const dir     = filterForm.querySelector('[name="dir"]').value;
+
+                const isAllEmpty = fType === '' && fStatus === '' && (fWorker === '' || fWorker === '0')
+                                && dFrom === '' && dTo === '' && sort === 'op_id' && dir === 'DESC';
+                if (isAllEmpty) {
+                    e.preventDefault();
+                    alert('Оберіть хоча б один критерій фільтрації або сортування (порожній запит не відправляється).');
+                }
+            });
+        }
+    });
     </script>
 
     <?php include 'footer.php'; ?>

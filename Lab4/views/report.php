@@ -19,7 +19,6 @@
     <table border="1" cellpadding="6" cellspacing="0">
         <thead>
             <tr>
-                <th>ID</th>
                 <th>Тип</th>
                 <th>Дата</th>
                 <th>Години</th>
@@ -35,7 +34,6 @@
         <tbody>
             <?php foreach ($items as $r): ?>
             <tr>
-                <td><?= (int)$r['op_id'] ?></td>
                 <td><?= htmlspecialchars($r['op_type']) ?></td>
                 <td><?= htmlspecialchars($r['op_date']) ?></td>
                 <td><?= htmlspecialchars((string)$r['planned_hours']) ?></td>

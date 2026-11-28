@@ -5,6 +5,14 @@ function ident(string $name): string {
     return '`' . str_replace('`', '``', $name) . '`';
 }
 
+function is_valid_id(mixed $raw): bool {
+    if (!is_string($raw) && !is_int($raw)) {
+        return false;
+    }
+    $val = trim((string)$raw);
+    return $val !== '' && ctype_digit($val) && (int)$val > 0;
+}
+
 function get_db_views(mysqli $dbc): array {
     $rows = db_all(
         $dbc,
@@ -63,13 +71,11 @@ const INT_RANGES = [
 ];
 
 function get_table_schema(mysqli $dbc, string $tableName, array $labels = []): array {
-    $fields_to_show = array_keys($labels);
-    $res    = mysqli_query($dbc, 'SELECT ' . implode(',', $fields_to_show) .' FROM ' . ident($tableName) . ' LIMIT 0');
-    // $res    = mysqli_query($dbc, 'SELECT * FROM ' . ident($tableName) . ' LIMIT 0');
+    $res    = mysqli_query($dbc, 'SELECT * FROM ' . ident($tableName) . ' LIMIT 0');
     $fields = mysqli_fetch_fields($res);
     mysqli_free_result($res);
 
-    $schema = [];
+    $rawSchema = [];
 
     foreach ($fields as $f) {
         $isUnsigned = (bool)($f->flags & MYSQLI_UNSIGNED_FLAG);
@@ -110,7 +116,11 @@ function get_table_schema(mysqli $dbc, string $tableName, array $labels = []): a
             $min  = $isUnsigned ? '0' : null;
         }
 
-        $schema[$f->name] = [
+        $maxLen = ($bindType === 's' && !$isBlob && $f->type !== MYSQLI_TYPE_DATE && $f->length > 0)
+            ? max(1, intdiv((int)$f->length, 4))
+            : null;
+
+        $rawSchema[$f->name] = [
             'type'       => $bindType,
             'input_type' => $inputType,
             'is_pk'      => $isPk,
@@ -119,12 +129,28 @@ function get_table_schema(mysqli $dbc, string $tableName, array $labels = []): a
             'min'        => $min,
             'max'        => $max,
             'step'       => $step,
+            'max_len'    => $maxLen,
             'required'   => !$isBlob && !$isAuto && !$isPk && (bool)($f->flags & MYSQLI_NOT_NULL_FLAG),
             'label'      => $labels[$f->name] ?? ucfirst(str_replace('_', ' ', $f->name)),
         ];
     }
 
-    return $schema;
+    if (!$labels) {
+        return $rawSchema;
+    }
+
+    $ordered = [];
+    foreach ($rawSchema as $col => $meta) {
+        if ($meta['is_pk'] || $meta['is_auto']) {
+            $ordered[$col] = $meta;
+        }
+    }
+    foreach (array_keys($labels) as $col) {
+        if (isset($rawSchema[$col])) {
+            $ordered[$col] = $rawSchema[$col];
+        }
+    }
+    return $ordered;
 }
 
 function render_page(
@@ -139,24 +165,39 @@ function render_page(
 ): void {
     $tbl         = ident($tableName);
     $pk          = $primaryKey !== '' ? ident($primaryKey) : '';
-    $edit_id     = !$readOnly ? (int)($_GET['edit'] ?? 0) : 0;
+    $edit_id     = 0;
     $edit_data   = null;
     $items       = [];
     $columns     = [];
     $error       = get_str('error') ?: null;
+    $hasSearch   = isset($_GET['q']);
     $search      = trim(get_str('q'));
     $currentSort = $primaryKey;
     $currentDir  = 'DESC';
 
-    try {
-        $columns = get_table_schema($dbc, $tableName, $labels);
+    if (!$readOnly && isset($_GET['edit'])) {
+        if (!is_valid_id($_GET['edit'])) {
+            $error = 'Ідентифікатор запису не пройшов валідацію.';
+        } else {
+            $edit_id = (int)trim((string)$_GET['edit']);
+        }
+    }
 
+    if ($hasSearch && $search === '') {
+        $error = 'Пошуковий запит не може бути порожнім або складатися лише з пробілів.';
+    }
+
+    try {
+        $columns        = get_table_schema($dbc, $tableName, $labels);
         $fields_to_show = array_keys($labels);
 
         if ($edit_id > 0 && $pk !== '') {
-            $edit_data = db_one($dbc, "SELECT ' . implode(',', $fields_to_show) . ' FROM $tbl WHERE $pk = ?", 'i', [$edit_id]);
+            $selectCols = $fields_to_show
+                ? implode(', ', array_map('ident', array_unique([$primaryKey, ...$fields_to_show])))
+                : '*';
+            $edit_data = db_one($dbc, "SELECT $selectCols FROM $tbl WHERE $pk = ? LIMIT 1", 'i', [$edit_id]);
             if ($edit_data === null) {
-                $error = "Запис з ID {$edit_id} не знайдено.";
+                $error = 'Обраний запис не знайдено.';
             }
         }
 
@@ -174,7 +215,7 @@ function render_page(
             $like  = '%' . addcslashes($search, '%_\\') . '%';
             $conds = [];
             foreach ($columns as $col => $meta) {
-                if (!$meta['is_blob']) {
+                if (!$meta['is_blob'] && !$meta['is_pk'] && !$meta['is_auto']) {
                     $conds[]  = 'CAST(' . ident($col) . ' AS CHAR) LIKE ?';
                     $params[] = $like;
                 }
@@ -195,7 +236,7 @@ function render_page(
     } catch (mysqli_sql_exception $e) {
         error_log($e->getMessage());
         http_response_code(500);
-        $error = 'Помилка бази даних.';
+        $error = 'Помилка роботи з базою даних.';
     }
 
     require 'views/crud.php';
@@ -204,8 +245,16 @@ function render_page(
 function auto_save(mysqli $dbc, string $tableName, string $primaryKey, string $back): void {
     try {
         $schema = get_table_schema($dbc, $tableName);
-        $id     = (int)($_POST[$primaryKey] ?? 0);
-        $data   = [];
+        $id     = 0;
+
+        if (isset($_POST[$primaryKey]) && $_POST[$primaryKey] !== '') {
+            if (!is_valid_id($_POST[$primaryKey])) {
+                redirect($back, 'Ідентифікатор запису не пройшов валідацію.');
+            }
+            $id = (int)trim((string)$_POST[$primaryKey]);
+        }
+
+        $data = [];
 
         foreach ($schema as $col => $meta) {
             if ($meta['is_pk'] || $meta['is_auto']) {
@@ -227,14 +276,47 @@ function auto_save(mysqli $dbc, string $tableName, string $primaryKey, string $b
 
             $raw = trim((string)($_POST[$col] ?? ''));
             if ($meta['required'] && $raw === '') {
-                redirect($back, "Поле '{$meta['label']}' є обов'язковим.");
+                redirect($back, "Поле '{$meta['label']}' є обов'язковим і не може містити лише пробіли.");
             }
 
-            $data[$col] = [$meta['type'], match ($meta['type']) {
-                'i'     => (int)$raw,
-                'd'     => (float)str_replace(',', '.', $raw),
-                default => $raw,
-            }];
+            if ($raw === '') {
+                $data[$col] = [$meta['type'], null];
+                continue;
+            }
+
+            if ($meta['type'] === 'i') {
+                if (preg_match('/^-?\d+$/', $raw) !== 1) {
+                    redirect($back, "Поле '{$meta['label']}' має містити ціле число.");
+                }
+                $val = (int)$raw;
+                if ($meta['min'] !== null && $val < (int)$meta['min']) {
+                    redirect($back, "Значення поля '{$meta['label']}' не може бути меншим за {$meta['min']}.");
+                }
+                if ($meta['max'] !== null && $val > (int)$meta['max']) {
+                    redirect($back, "Значення поля '{$meta['label']}' перевищує допустиме.");
+                }
+                $data[$col] = ['i', $val];
+            } elseif ($meta['type'] === 'd') {
+                $normalized = str_replace(',', '.', $raw);
+                if (preg_match('/^-?\d+(\.\d+)?$/', $normalized) !== 1) {
+                    redirect($back, "Поле '{$meta['label']}' має містити коректне число.");
+                }
+                $val = (float)$normalized;
+                if ($meta['min'] !== null && $val < (float)$meta['min']) {
+                    redirect($back, "Значення поля '{$meta['label']}' не може бути меншим за {$meta['min']}.");
+                }
+                $data[$col] = ['d', $val];
+            } elseif ($meta['input_type'] === 'date') {
+                if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $raw, $m) !== 1 || !checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
+                    redirect($back, "Поле '{$meta['label']}' має містити коректну дату.");
+                }
+                $data[$col] = ['s', $raw];
+            } else {
+                if ($meta['max_len'] !== null && mb_strlen($raw) > $meta['max_len']) {
+                    redirect($back, "Поле '{$meta['label']}' перевищує максимальну довжину ({$meta['max_len']} символів).");
+                }
+                $data[$col] = ['s', $raw];
+            }
         }
 
         $names  = array_map('ident', array_keys($data));
@@ -247,7 +329,7 @@ function auto_save(mysqli $dbc, string $tableName, string $primaryKey, string $b
 
         if ($id > 0) {
             $set      = implode(', ', array_map(fn($n) => "$n = ?", $names));
-            $sql      = 'UPDATE ' . ident($tableName) . " SET $set WHERE " . ident($primaryKey) . ' = ?';
+            $sql      = 'UPDATE ' . ident($tableName) . " SET $set WHERE " . ident($primaryKey) . ' = ? LIMIT 1';
             $types   .= 'i';
             $values[] = $id;
         } else {
@@ -263,28 +345,44 @@ function auto_save(mysqli $dbc, string $tableName, string $primaryKey, string $b
     }
 }
 
-function handle_delete(mysqli $dbc, string $tableName, string $primaryKey, string $back): void {
-    $id = (int)($_POST['id'] ?? 0);
-    if ($id <= 0) {
-        redirect($back);
+function handle_delete(mysqli $dbc, string $tableName, string $primaryKey, string $back, array $childRefs = []): void {
+    if (!is_valid_id($_POST['id'] ?? null)) {
+        redirect($back, 'Ідентифікатор для видалення не пройшов валідацію.');
     }
+    $id = (int)trim((string)$_POST['id']);
 
     try {
-        $affected = db_exec($dbc, 'DELETE FROM ' . ident($tableName) . ' WHERE ' . ident($primaryKey) . ' = ?', 'i', [$id]);
+        foreach ($childRefs as [$childTable, $childCol, $refTitle]) {
+            $check = db_one(
+                $dbc,
+                'SELECT COUNT(*) AS cnt FROM ' . ident($childTable) . ' WHERE ' . ident($childCol) . ' = ?',
+                'i',
+                [$id]
+            );
+            if ((int)($check['cnt'] ?? 0) > 0) {
+                redirect($back, "Вилучення заборонено: запис використовується в таблиці «{$refTitle}»! Спочатку видаліть пов'язані записи або переведіть об'єкт у стан «Неактивний».");
+            }
+        }
+
+        $affected = db_exec(
+            $dbc,
+            'DELETE FROM ' . ident($tableName) . ' WHERE ' . ident($primaryKey) . ' = ? LIMIT 1',
+            'i',
+            [$id]
+        );
     } catch (mysqli_sql_exception $e) {
-        $msg = $e->getMessage();
-            error_log($msg);
+        error_log($e->getMessage());
 
         $userMessage = match (true) {
-            $e->getCode() === 1451 => "Неможливо видалити запис #{$id}, оскільки він використовується в операціях!",
-            $e->getCode() === 1644 => "Неможливо видалити активний запис #{$id}!",
-            default => "Не вдалося видалити запис.",
+            $e->getCode() === 1451 => 'Неможливо видалити запис, оскільки він використовується в операціях!',
+            $e->getCode() === 1644 => 'Неможливо видалити активний запис (спрацював тригер захисту цілісності)!',
+            default                => 'Не вдалося видалити запис.',
         };
 
         redirect($back, $userMessage);
     }
 
-    redirect($back, $affected === 0 ? "Запис #{$id} не знайдено або вже видалено." : null);
+    redirect($back, $affected === 0 ? 'Запис не знайдено або вже видалено.' : null);
 }
 
 function render_links(?string $value, string $baseUri, string $fallback = '—', bool $isList = false): string {

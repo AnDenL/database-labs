@@ -32,13 +32,21 @@ function op_child_tables(): array {
 }
 
 function to_float(mixed $v): float {
-    return (float)str_replace(',', '.', (string)$v);
+    return (float)str_replace(',', '.', trim((string)$v));
 }
 
 function operations_page(mysqli $dbc): void {
     $error     = get_str('error') ?: null;
-    $edit_id   = (int)($_GET['edit'] ?? 0);
+    $edit_id   = 0;
     $edit_data = null;
+
+    if (isset($_GET['edit'])) {
+        if (!is_valid_id($_GET['edit'])) {
+            $error = 'Ідентифікатор операції не пройшов валідацію.';
+        } else {
+            $edit_id = (int)trim((string)$_GET['edit']);
+        }
+    }
 
     if ($edit_id > 0) {
         $edit_data = db_one($dbc, '
@@ -59,11 +67,14 @@ function operations_page(mysqli $dbc): void {
             LEFT JOIN transfer_ops   t   ON o.op_id = t.op_id
             LEFT JOIN sales_ops      s   ON o.op_id = s.op_id
             WHERE o.op_id = ?
+            LIMIT 1
         ', 'i', [$edit_id]);
 
         if ($edit_data) {
             $rows = db_all($dbc, 'SELECT tab_number FROM operation_workers WHERE op_id = ?', 'i', [$edit_id]);
             $edit_data['workers'] = array_map('intval', array_column($rows, 'tab_number'));
+        } else {
+            $error = 'Обрану операцію не знайдено.';
         }
     }
 
@@ -73,27 +84,43 @@ function operations_page(mysqli $dbc): void {
     $warehouses = db_all($dbc, 'SELECT warehouse_id, name FROM warehouses ORDER BY name');
     $buyers     = db_all($dbc, 'SELECT buyer_id, name FROM buyers ORDER BY name');
 
-    $filterType   = get_str('filter_type');
-    $filterStatus = get_str('filter_status');
-    $filterWorker = (int)($_GET['filter_worker'] ?? 0);
-    $dateFrom     = get_str('date_from');
-    $dateTo       = get_str('date_to');
-    $isDate       = fn(string $d): bool => preg_match('/^\d{4}-\d{2}-\d{2}$/', $d) === 1;
+    $filterType      = trim(get_str('filter_type'));
+    $filterStatus    = trim(get_str('filter_status'));
+    $filterWorkerRaw = trim(get_str('filter_worker', '0'));
+    $filterWorker    = 0;
+    $dateFrom        = trim(get_str('date_from'));
+    $dateTo          = trim(get_str('date_to'));
+    $isDate          = fn(string $d): bool => preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $d, $m) === 1
+                                              && checkdate((int)$m[2], (int)$m[3], (int)$m[1]);
 
-    $filters = []; 
-    if (array_key_exists($filterType, OP_TYPES)) {
+    if ($filterWorkerRaw !== '' && $filterWorkerRaw !== '0') {
+        if (!is_valid_id($filterWorkerRaw)) {
+            $error = 'Некоректний фільтр виконавця.';
+        } else {
+            $filterWorker = (int)$filterWorkerRaw;
+        }
+    }
+    if ($dateFrom !== '' && !$isDate($dateFrom)) {
+        $error = 'Некоректна початкова дата фільтра.';
+    }
+    if ($dateTo !== '' && !$isDate($dateTo)) {
+        $error = 'Некоректна кінцева дата фільтра.';
+    }
+
+    $filters = [];
+    if ($filterType !== '' && array_key_exists($filterType, OP_TYPES)) {
         $filters[] = ['o.op_type = ?', 's', $filterType];
     }
-    if (array_key_exists($filterStatus, OP_STATUSES)) {
+    if ($filterStatus !== '' && array_key_exists($filterStatus, OP_STATUSES)) {
         $filters[] = ['o.status = ?', 's', $filterStatus];
     }
     if ($filterWorker > 0) {
         $filters[] = ['EXISTS (SELECT 1 FROM operation_workers owf WHERE owf.op_id = o.op_id AND owf.tab_number = ?)', 'i', $filterWorker];
     }
-    if ($isDate($dateFrom)) {
+    if ($dateFrom !== '' && $isDate($dateFrom)) {
         $filters[] = ['o.op_date >= ?', 's', $dateFrom];
     }
-    if ($isDate($dateTo)) {
+    if ($dateTo !== '' && $isDate($dateTo)) {
         $filters[] = ['o.op_date <= ?', 's', $dateTo];
     }
 
@@ -138,22 +165,65 @@ function operations_page(mysqli $dbc): void {
 }
 
 function save_operation(mysqli $dbc, array $post): void {
-    $opId   = (int)($post['op_id'] ?? 0);
-    $opType = (string)($post['op_type'] ?? '');
-    $status = (string)($post['status'] ?? 'COMPLETED');
-    $date   = (string)($post['op_date'] ?? date('Y-m-d'));
-    $hours  = to_float($post['planned_hours'] ?? 0);
+    $opId = 0;
+    if (isset($post['op_id']) && $post['op_id'] !== '') {
+        if (!is_valid_id($post['op_id'])) {
+            redirect('/operations', 'Ідентифікатор операції не пройшов валідацію.');
+        }
+        $opId = (int)trim((string)$post['op_id']);
+    }
+
+    $opType   = trim((string)($post['op_type'] ?? ''));
+    $status   = trim((string)($post['status'] ?? 'COMPLETED'));
+    $date     = trim((string)($post['op_date'] ?? ''));
+    $hoursRaw = str_replace(',', '.', trim((string)($post['planned_hours'] ?? '')));
 
     if (!array_key_exists($opType, OP_TYPES)) {
         redirect('/operations', 'Невідомий тип операції.');
     }
     if (!array_key_exists($status, OP_STATUSES)) {
-        redirect('/operations', 'Невідомий статус.');
+        redirect('/operations', 'Невідомий статус операції.');
+    }
+    if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $m) !== 1 || !checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
+        redirect('/operations', 'Вкажіть коректну дату проведення операції.');
+    }
+    if (preg_match('/^\d+(\.\d+)?$/', $hoursRaw) !== 1 || (float)$hoursRaw < 0) {
+        redirect('/operations', 'Планові години мають бути невід’ємним числом.');
+    }
+    $hours = (float)$hoursRaw;
+
+    [$table, $columns] = OP_DETAILS[$opType];
+    $types  = 'i';
+    $values = [];
+
+    foreach ($columns as $col => $t) {
+        $raw = trim((string)($post[$col] ?? ''));
+        if ($t === 'i') {
+            if (!is_valid_id($raw)) {
+                redirect('/operations', 'Оберіть коректні довідникові дані для обраного типу операції.');
+            }
+            $types   .= 'i';
+            $values[] = (int)$raw;
+        } else {
+            $num = str_replace(',', '.', $raw);
+            if (preg_match('/^\d+(\.\d+)?$/', $num) !== 1 || (float)$num <= 0) {
+                redirect('/operations', 'Кількісні та цінові показники операції мають бути більшими за 0.');
+            }
+            $types   .= 'd';
+            $values[] = (float)$num;
+        }
     }
 
-    $workerIds = is_array($post['workers'] ?? null)
-        ? array_filter(array_map('intval', $post['workers']))
-        : [];
+    $workerIds = [];
+    if (is_array($post['workers'] ?? null)) {
+        foreach ($post['workers'] as $wRaw) {
+            if (!is_valid_id($wRaw)) {
+                redirect('/operations', 'Некоректний ідентифікатор виконавця.');
+            }
+            $workerIds[] = (int)trim((string)$wRaw);
+        }
+        $workerIds = array_values(array_unique($workerIds));
+    }
 
     mysqli_begin_transaction($dbc);
 
@@ -161,12 +231,12 @@ function save_operation(mysqli $dbc, array $post): void {
         if ($opId > 0) {
             db_exec(
                 $dbc,
-                'UPDATE operations SET op_type = ?, op_date = ?, planned_hours = ?, status = ? WHERE op_id = ?',
+                'UPDATE operations SET op_type = ?, op_date = ?, planned_hours = ?, status = ? WHERE op_id = ? LIMIT 1',
                 'ssdsi',
                 [$opType, $date, $hours, $status, $opId]
             );
-            foreach (op_child_tables() as $table) {
-                db_exec($dbc, 'DELETE FROM ' . ident($table) . ' WHERE op_id = ?', 'i', [$opId]);
+            foreach (op_child_tables() as $childTbl) {
+                db_exec($dbc, 'DELETE FROM ' . ident($childTbl) . ' WHERE op_id = ?', 'i', [$opId]);
             }
         } else {
             db_exec(
@@ -178,13 +248,7 @@ function save_operation(mysqli $dbc, array $post): void {
             $opId = mysqli_insert_id($dbc);
         }
 
-        [$table, $columns] = OP_DETAILS[$opType];
-        $types  = 'i';
-        $values = [$opId];
-        foreach ($columns as $col => $t) {
-            $types   .= $t;
-            $values[] = $t === 'd' ? to_float($post[$col] ?? 0) : (int)($post[$col] ?? 0);
-        }
+        array_unshift($values, $opId);
         $names = implode(', ', array_map('ident', ['op_id', ...array_keys($columns)]));
         $marks = implode(', ', array_fill(0, count($values), '?'));
         db_exec($dbc, 'INSERT INTO ' . ident($table) . " ($names) VALUES ($marks)", $types, $values);
@@ -203,10 +267,11 @@ function save_operation(mysqli $dbc, array $post): void {
     redirect('/operations');
 }
 
-function delete_operation(mysqli $dbc, int $id): void {
-    if ($id <= 0) {
-        redirect('/operations');
+function delete_operation(mysqli $dbc, mixed $rawId): void {
+    if (!is_valid_id($rawId)) {
+        redirect('/operations', 'Ідентифікатор операції не пройшов валідацію.');
     }
+    $id = (int)trim((string)$rawId);
 
     mysqli_begin_transaction($dbc);
 
@@ -214,7 +279,7 @@ function delete_operation(mysqli $dbc, int $id): void {
         foreach (op_child_tables() as $table) {
             db_exec($dbc, 'DELETE FROM ' . ident($table) . ' WHERE op_id = ?', 'i', [$id]);
         }
-        $affected = db_exec($dbc, 'DELETE FROM operations WHERE op_id = ?', 'i', [$id]);
+        $affected = db_exec($dbc, 'DELETE FROM operations WHERE op_id = ? LIMIT 1', 'i', [$id]);
         mysqli_commit($dbc);
     } catch (mysqli_sql_exception $e) {
         mysqli_rollback($dbc);
@@ -222,5 +287,5 @@ function delete_operation(mysqli $dbc, int $id): void {
         redirect('/operations', 'Помилка видалення операції.');
     }
 
-    redirect('/operations', $affected === 0 ? "Операцію #{$id} не знайдено." : null);
+    redirect($back ?? '/operations', $affected === 0 ? 'Операцію не знайдено.' : null);
 }
